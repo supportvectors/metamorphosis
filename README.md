@@ -110,101 +110,148 @@ The system is built using Python frameworks and design patterns:
 
 ## System Architecture
 
+### High-Level Overview
+
+The six layers below and the labeled edges between them capture how a self-review request moves through the system.
+
 ```mermaid
 graph TB
-    subgraph "User Interface Layer"
-        UI[Streamlit UI<br/>Real-time Processing]
-        API[FastAPI REST API<br/>SSE Streaming]
-    end
-    
-    subgraph "Orchestration Layer"
-        LG[LangGraph Workflow<br/>Self-Reviewer Agent]
-        EX[WorkflowExecutor<br/>State Management]
-    end
-    
-    subgraph "Processing Layer"
-        MCP[MCP Tools Server<br/>3 Tools]
-        LGT[LangGraph Tools<br/>2 Tools]
-    end
-    
-    subgraph "MCP Tools"
-        CE[copy_edit]
-        AS[abstractive_summarize]
-        WC[word_cloud]
-    end
-    
-    subgraph "LangGraph Tools"
-        EA[extract_achievements]
-        EV[evaluate_review_text]
-    end
-    
-    subgraph "RAG System"
-        VE[Vector Database<br/>EmbeddedVectorDB]
-        AE[Achievement Evaluator<br/>Project Retrieval]
-        PD[Project Documents<br/>JSONL Corpus]
-    end
-    
-    subgraph "Model Layer"
-        MR[Model Registry<br/>Centralized LLM Management]
-        GPT1[GPT-4o-mini/GPT-4o<br/>LangGraph/G-ADK Agents]
-        GPT2[GPT-4o<br/>MCP Tools]
-        GPT3[GPT-5<br/>Advanced Use Cases]
-    end
-    
-    subgraph "Data Layer"
-        DM[Pydantic Models<br/>Structured Outputs]
-        ST[State Storage<br/>Thread-based]
-    end
-    
-    %% User Interface Connections
-    UI --> API
-    API --> EX
-    EX --> LG
-    
-    %% Orchestration to Processing
-    LG --> MCP
-    LG --> LGT
-    
-    %% MCP Tool Connections
-    MCP --> CE
-    MCP --> AS
-    MCP --> WC
-    
-    %% LangGraph Tool Connections
-    LGT --> EA
-    LGT --> EV
-    
-    %% RAG Integration
-    EA --> AE
-    AE --> VE
-    VE --> PD
-    
-    %% Model Layer Connections
-    MCP --> MR
-    LGT --> MR
-    MR --> GPT1
-    MR --> GPT2
-    MR --> GPT3
-    
-    %% Data Flow
-    LG --> DM
-    MCP --> DM
-    LGT --> DM
-    EX --> ST
-    
-    %% Styling
+    UI["User Interface Layer<br/>Streamlit / NiceGUI / AG-UI"]
+    ORCH["Orchestration Layer<br/>LangGraph + WorkflowExecutor"]
+    PROC["Processing Layer<br/>MCP Tools + LangGraph Tools"]
+    RAG["RAG Layer<br/>Project corpus retrieval"]
+    MODEL["Model Layer<br/>Centralized LLM registry"]
+    DATA["Data Layer<br/>Pydantic models + thread state"]
+
+    UI -->|"HTTP / SSE: submit review text,<br/>stream live progress"| ORCH
+    ORCH -->|"Invoke copy-edit, summarize,<br/>word-cloud via MCP;<br/>invoke extract/evaluate directly"| PROC
+    PROC -->|"Achievement extraction queries<br/>project docs for context"| RAG
+    PROC -->|"Request chat completions<br/>by registered model role"| MODEL
+    ORCH -->|"Persist thread state;<br/>validate structured outputs"| DATA
+    PROC -->|"Emit typed tool results<br/>(Pydantic schemas)"| DATA
+
     classDef uiLayer fill:#e1f5fe
     classDef orchestrationLayer fill:#f3e5f5
     classDef processingLayer fill:#e8f5e8
     classDef ragLayer fill:#fff3e0
     classDef modelLayer fill:#fce4ec
     classDef dataLayer fill:#f1f8e9
-    
-    class UI,API uiLayer
-    class LG,EX orchestrationLayer
-    class MCP,LGT,CE,AS,WC,EA,EV processingLayer
-    class VE,AE,PD ragLayer
+
+    class UI uiLayer
+    class ORCH orchestrationLayer
+    class PROC processingLayer
+    class RAG ragLayer
+    class MODEL modelLayer
+    class DATA dataLayer
+```
+
+### User Interface Layer
+
+Clients that accept employee self-review text and display streamed results.
+
+```mermaid
+graph LR
+    ST[Streamlit UI<br/>Real-time processing]
+    NG[NiceGUI UI<br/>Continuous / tabbed modes]
+    AG[AG-UI<br/>pnpm frontend]
+    API[FastAPI REST API<br/>SSE streaming]
+
+    ST --> API
+    NG --> API
+    AG --> API
+
+    classDef uiLayer fill:#e1f5fe
+    class ST,NG,AG,API uiLayer
+```
+
+### Orchestration Layer
+
+Coordinates the self-reviewer agent, workflow steps, and conversation state.
+
+```mermaid
+graph TB
+    EX[WorkflowExecutor<br/>State management]
+    LG[LangGraph Workflow<br/>Self-Reviewer Agent]
+    GADK[G-ADK Agent path<br/>agent_service_gadk]
+
+    EX --> LG
+    EX --> GADK
+
+    classDef orchestrationLayer fill:#f3e5f5
+    class EX,LG,GADK orchestrationLayer
+```
+
+### Processing Layer
+
+Hybrid tool surface: three MCP-hosted tools and two LangGraph-native tools.
+
+```mermaid
+graph TB
+    subgraph MCP["MCP Tools Server (3 tools)"]
+        CE[copy_edit]
+        AS[abstractive_summarize]
+        WC[word_cloud]
+    end
+
+    subgraph LGT["LangGraph Tools (2 tools)"]
+        EA[extract_achievements]
+        EV[evaluate_review_text]
+    end
+
+    classDef processingLayer fill:#e8f5e8
+    class CE,AS,WC,EA,EV processingLayer
+```
+
+### RAG Layer
+
+Contextualizes extracted achievements against the project document corpus.
+
+```mermaid
+graph LR
+    EA[extract_achievements]
+    AE[Achievement Evaluator<br/>Project retrieval]
+    VE[Vector Database<br/>EmbeddedVectorDB]
+    PD[Project Documents<br/>JSONL corpus]
+
+    EA --> AE
+    AE --> VE
+    VE --> PD
+
+    classDef ragLayer fill:#fff3e0
+    classDef processingLayer fill:#e8f5e8
+    class EA processingLayer
+    class AE,VE,PD ragLayer
+```
+
+### Model Layer
+
+Central registry that maps each consumer to the appropriate OpenAI model.
+
+```mermaid
+graph TB
+    MR[Model Registry<br/>Centralized LLM management]
+    GPT1[GPT-4o-mini / GPT-4o<br/>LangGraph / G-ADK agents]
+    GPT2[GPT-4o<br/>MCP tools]
+    GPT3[GPT-5<br/>Advanced use cases]
+
+    MR --> GPT1
+    MR --> GPT2
+    MR --> GPT3
+
+    classDef modelLayer fill:#fce4ec
     class MR,GPT1,GPT2,GPT3 modelLayer
+```
+
+### Data Layer
+
+Typed schemas for tool outputs and thread-scoped workflow state.
+
+```mermaid
+graph LR
+    DM[Pydantic Models<br/>Structured outputs]
+    ST[State Storage<br/>Thread-based]
+
+    classDef dataLayer fill:#f1f8e9
     class DM,ST dataLayer
 ```
 
